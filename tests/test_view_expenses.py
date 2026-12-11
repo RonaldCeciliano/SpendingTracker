@@ -12,12 +12,12 @@ def save_expense(app, **overrides):
     }
     values.update(overrides)
     with app.app_context():
-        return create_expense(**values)
+        return create_expense(user_id=1, **values)
 
 
 def test_empty_history_and_navigation(client, app):
     with app.app_context():
-        assert get_expenses() == []
+        assert get_expenses(user_id=1) == []
     response = client.get("/expenses")
     assert response.status_code == 200
     html = response.get_data(as_text=True)
@@ -63,7 +63,7 @@ def test_database_and_page_order_by_date_then_id(client, app):
     save_expense(app, date="2026-09-22", vendor="Later same day")
     expected = ["Later same day", "Earlier same day", "Middle date", "Oldest date"]
     with app.app_context():
-        assert [row["vendor"] for row in get_expenses()] == expected
+        assert [row["vendor"] for row in get_expenses(user_id=1)] == expected
     html = client.get("/expenses").get_data(as_text=True)
     positions = [html.index(vendor) for vendor in expected]
     assert positions == sorted(positions)

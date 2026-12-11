@@ -77,7 +77,7 @@ def test_save_redirect_success_and_refresh(client, app, expense_form):
     assert dict(rows[0]) == {
         "id": rows[0]["id"], "date": "2026-09-22", "vendor": "Nail Supply Shop",
         "amount": 1234, "category": "Nail Supplies", "payment_method": "Debit card",
-        "description": "Gel polish", "notes": "For client appointments", "receipt_path": None,
+        "user_id": 1, "description": "Gel polish", "notes": "For client appointments", "receipt_path": None,
     }
     page = client.get(response.headers["Location"])
     assert "Expense saved successfully." in page.get_data(as_text=True)

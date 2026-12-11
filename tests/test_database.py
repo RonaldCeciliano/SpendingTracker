@@ -7,6 +7,7 @@ from database.db import get_db, init_db
 
 def insert_expense(db, **overrides):
     values = {
+        "user_id": 1,
         "date": "2026-09-22",
         "vendor": "Nail Supply Shop",
         "amount": 1234,
@@ -39,6 +40,7 @@ def test_expense_persists_with_all_fields(app):
         ).fetchone()
         assert dict(row) == {
             "id": expense_id,
+            "user_id": 1,
             "date": "2026-09-22",
             "vendor": "Nail Supply Shop",
             "amount": 1234,
@@ -125,6 +127,7 @@ def test_init_db_command_creates_database_and_is_repeatable(app, tmp_path):
     assert result.exit_code == 0
     assert "Expense database initialized." in result.output
     with app.app_context():
+        get_db().execute("INSERT INTO users (id, full_name, email, password_hash) VALUES (1, 'Test', 'test@example.com', 'test-only')")
         insert_expense(get_db())
         get_db().commit()
     assert runner.invoke(args=["init-db"]).exit_code == 0

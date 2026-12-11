@@ -57,11 +57,11 @@ def test_edit_updates_only_selected_record_and_reorders_history(client, app, exi
     rows = expense_rows(app)
     assert len(rows) == 2
     assert dict(rows[1]) == before_other
-    assert dict(rows[0]) == dict(id=existing, date="2024-02-29", vendor="Updated vendor",
+    assert dict(rows[0]) == dict(id=existing, user_id=1, date="2024-02-29", vendor="Updated vendor",
         amount=29, category="Other", payment_method="Cash", description="Files",
         notes="Updated", receipt_path=None)
     with app.app_context():
-        assert [r["id"] for r in get_expenses()] == [other, existing]
+        assert [r["id"] for r in get_expenses(user_id=1)] == [other, existing]
     assert "Expense updated successfully." in client.get(response.location).get_data(as_text=True)
     assert "Expense updated successfully." not in client.get(response.location).get_data(as_text=True)
     assert len(expense_rows(app)) == 2
@@ -180,16 +180,16 @@ def test_storage_failures_preserve_record(client, app, existing, edit_form, monk
 
 def test_database_operations(app, existing):
     with app.app_context():
-        assert get_expense(existing)["notes"] == "Client appointments"
-        assert get_expense(999) is None
+        assert get_expense(existing, user_id=1)["notes"] == "Client appointments"
+        assert get_expense(999, user_id=1) is None
         values = dict(date="2026-09-25", vendor="'); DROP TABLE expenses; --", amount=123,
                       category="Other")
-        assert update_expense(existing, **values)
-        assert get_expense(existing)["vendor"] == values["vendor"]
-        assert not update_expense(999, **values)
-        assert delete_expense(existing)
-        assert not delete_expense(existing)
-        assert get_expense(existing) is None
+        assert update_expense(existing, user_id=1, **values)
+        assert get_expense(existing, user_id=1)["vendor"] == values["vendor"]
+        assert not update_expense(999, user_id=1, **values)
+        assert delete_expense(existing, user_id=1)
+        assert not delete_expense(existing, user_id=1)
+        assert get_expense(existing, user_id=1) is None
 
 
 def test_confirmation_dialog_markup(client, existing):

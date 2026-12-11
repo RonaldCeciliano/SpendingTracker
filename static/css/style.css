@@ -815,3 +815,13 @@ a { color: inherit; text-decoration: none; }
     .dashboard-breakdowns, .dashboard-recent-details { grid-template-columns: minmax(0, 1fr); }
     .dashboard-panel { padding: 1.25rem; }
 }
+
+.nav-logout {
+    margin: 0;
+}
+
+.nav-logout button {
+    border: 0;
+    font: inherit;
+    cursor: pointer;
+}

@@ -22,24 +22,24 @@ def get_db():
     return g.db
 
 
-def create_expense(*, date, vendor, amount, category, payment_method=None,
+def create_expense(*, user_id, date, vendor, amount, category, payment_method=None,
                    description=None, notes=None, receipt_path=None):
     """Save validated expense data, with amount already expressed in cents."""
     db = get_db()
     with db:
         cursor = db.execute(
             """INSERT INTO expenses
-               (date, vendor, amount, category, payment_method, description, notes, receipt_path)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (date, vendor, amount, category, payment_method, description, notes, receipt_path),
+               (user_id, date, vendor, amount, category, payment_method, description, notes, receipt_path)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (user_id, date, vendor, amount, category, payment_method, description, notes, receipt_path),
         )
     return cursor.lastrowid
 
 
-def get_expenses(*, search="", category="", start_date="", end_date=""):
+def get_expenses(*, user_id, search="", category="", start_date="", end_date=""):
     """Filter history with validated ISO date bounds; preserve date/ID ordering."""
-    conditions = []
-    parameters = []
+    conditions = ["user_id = ?"]
+    parameters = [user_id]
     if search:
         conditions.append("(instr(casefold(vendor), ?) > 0 OR instr(casefold(description), ?) > 0)")
         parameters.extend([search.casefold(), search.casefold()])
@@ -59,7 +59,7 @@ def get_expenses(*, search="", category="", start_date="", end_date=""):
     ).fetchall()
 
 
-def get_spending_summary(reference_date, categories):
+def get_spending_summary(reference_date, categories, *, user_id):
     """Summarize stored cents using one reference date and exact Python integers.
 
     Category totals/count cover all time. Month/year totals include the entire
@@ -70,7 +70,7 @@ def get_spending_summary(reference_date, categories):
     month_totals = [0] * 12
     category_totals = dict.fromkeys(categories, 0)
     expense_count = 0
-    for expense in get_db().execute("SELECT date, amount, category FROM expenses"):
+    for expense in get_db().execute("SELECT date, amount, category FROM expenses WHERE user_id = ?", (user_id,)):
         expense_count += 1
         category = expense["category"]
         category_totals[category] = category_totals.get(category, 0) + expense["amount"]
@@ -78,7 +78,7 @@ def get_spending_summary(reference_date, categories):
             month_totals[int(expense["date"][5:7]) - 1] += expense["amount"]
     recent_expenses = get_db().execute(
         """SELECT id, date, vendor, amount, category FROM expenses
-           ORDER BY date DESC, id DESC LIMIT ?""", (5,),
+           WHERE user_id = ? ORDER BY date DESC, id DESC LIMIT ?""", (user_id, 5),
     ).fetchall()
     return {
         "month_total": month_totals[reference_date.month - 1],
@@ -90,33 +90,33 @@ def get_spending_summary(reference_date, categories):
     }
 
 
-def get_expense(expense_id):
+def get_expense(expense_id, *, user_id):
     """Return one expense, or None when its ID does not exist."""
     if not 0 < expense_id <= 9223372036854775807:
         return None
     return get_db().execute(
-        "SELECT * FROM expenses WHERE id = ?", (expense_id,)
+        "SELECT * FROM expenses WHERE id = ? AND user_id = ?", (expense_id, user_id)
     ).fetchone()
 
 
-def update_expense(expense_id, *, date, vendor, amount, category,
+def update_expense(expense_id, *, user_id, date, vendor, amount, category,
                    payment_method=None, description=None, notes=None, receipt_path=None):
     """Update validated fields in place; return whether a record was found."""
     db = get_db()
     with db:
         cursor = db.execute(
             """UPDATE expenses SET date = ?, vendor = ?, amount = ?, category = ?,
-               payment_method = ?, description = ?, notes = ?, receipt_path = ? WHERE id = ?""",
-            (date, vendor, amount, category, payment_method, description, notes, receipt_path, expense_id),
+               payment_method = ?, description = ?, notes = ?, receipt_path = ? WHERE id = ? AND user_id = ?""",
+            (date, vendor, amount, category, payment_method, description, notes, receipt_path, expense_id, user_id),
         )
     return cursor.rowcount == 1
 
 
-def delete_expense(expense_id):
+def delete_expense(expense_id, *, user_id):
     """Delete only the selected expense; return whether it existed."""
     db = get_db()
     with db:
-        cursor = db.execute("DELETE FROM expenses WHERE id = ?", (expense_id,))
+        cursor = db.execute("DELETE FROM expenses WHERE id = ? AND user_id = ?", (expense_id, user_id))
     return cursor.rowcount == 1
 
 
@@ -130,9 +130,26 @@ def close_db(exception=None):
 def init_db():
     """Create the expense table without deleting existing expense records."""
     db = get_db()
+    columns = {row["name"] for row in db.execute("PRAGMA table_info(expenses)")}
+    if columns and "user_id" not in columns:
+        raise click.ClickException(
+            "Legacy expense database detected. No data was changed. Stop the server, "
+            "back up/rename expense_tracker.db, then run flask --app app init-db. "
+            "See README.md for exact development reset steps."
+        )
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY,
+            full_name TEXT NOT NULL CHECK (length(trim(full_name)) BETWEEN 1 AND 200),
+            email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            password_hash TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
     db.execute("""
         CREATE TABLE IF NOT EXISTS expenses (
             id INTEGER PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id),
             date TEXT NOT NULL CHECK (
                 length(date) = 10
                 AND date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
@@ -149,6 +166,7 @@ def init_db():
             receipt_path TEXT
         )
     """)
+    db.execute("CREATE INDEX IF NOT EXISTS expenses_user_date ON expenses(user_id, date DESC, id DESC)")
     db.commit()
 
 
@@ -164,3 +182,27 @@ def init_app(app):
     app.config.setdefault("DATABASE", str(Path(app.root_path) / "expense_tracker.db"))
     app.teardown_appcontext(close_db)
     app.cli.add_command(init_db_command)
+
+
+def create_user(*, full_name, email, password_hash):
+    """Store an already hashed password; uniqueness is enforced by SQLite."""
+    db = get_db()
+    with db:
+        cursor = db.execute(
+            "INSERT INTO users (full_name, email, password_hash) VALUES (?, ?, ?)",
+            (full_name, email.strip().casefold(), password_hash),
+        )
+    return cursor.lastrowid
+
+
+def get_user(user_id):
+    """Session lookup deliberately excludes the password hash."""
+    return get_db().execute(
+        "SELECT id, full_name, email, created_at FROM users WHERE id = ?", (user_id,)
+    ).fetchone()
+
+
+def get_user_by_email(email):
+    return get_db().execute(
+        "SELECT * FROM users WHERE email = ?", (email.strip().casefold(),)
+    ).fetchone()
