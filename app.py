@@ -3,13 +3,17 @@ import os
 import re
 import secrets
 import sqlite3
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from flask import Flask, abort, flash, redirect, render_template, request, send_file, session, url_for
+from flask import Flask, abort, flash, g, redirect, render_template, request, send_file, session, url_for
+
+from werkzeug.security import check_password_hash, generate_password_hash
 
 from database.db import (
+    create_user, get_user, get_user_by_email,
     create_expense, delete_expense as delete_expense_record, get_expense,
     get_expenses, get_spending_summary, init_app, update_expense,
 )
@@ -18,13 +22,80 @@ from expense_report import build_expense_report
 from expense_records import build_records_package
 
 app = Flask(__name__)
-app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
+app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY")
 app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=os.environ.get("SESSION_COOKIE_SECURE") == "1",
+    PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
     RECEIPT_UPLOAD_DIR=os.path.join(app.instance_path, "receipts"),
     MAX_RECEIPT_SIZE=5 * 1024 * 1024,
     MAX_CONTENT_LENGTH=6 * 1024 * 1024,
 )
 init_app(app)
+
+# Do comparable password-hashing work even when the account does not exist.
+DUMMY_PASSWORD_HASH = generate_password_hash(secrets.token_hex(32))
+PUBLIC_ENDPOINTS = {"landing", "login", "register", "terms", "privacy", "static"}
+
+
+@app.before_request
+def load_authenticated_user():
+    if not app.config.get("SECRET_KEY") or len(app.config["SECRET_KEY"]) < 32:
+        raise RuntimeError("Set SECRET_KEY to a random value of at least 32 characters. See README.md.")
+    g.user = None
+    user_id = session.get("user_id")
+    if type(user_id) is int and 0 < user_id <= 9223372036854775807:
+        g.user = get_user(user_id)
+    if user_id is not None and g.user is None:
+        session.clear()
+    if request.endpoint is not None and request.endpoint not in PUBLIC_ENDPOINTS and g.user is None:
+        destination = request.full_path.rstrip("?") if request.method == "GET" else url_for("landing")
+        return redirect(url_for("login", next=destination))
+    session.setdefault("expense_csrf_token", secrets.token_hex(32))
+
+
+@app.after_request
+def prevent_private_caching(response):
+    if g.get("user") is not None or request.endpoint in {"login", "register", "logout"}:
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+def safe_destination(value):
+    """Only local absolute paths; reject browser URL normalization edge cases."""
+    if not value or not value.startswith("/") or value.startswith("//"):
+        return url_for("landing")
+    if "\\" in value or any(ord(char) < 33 for char in value):
+        return url_for("landing")
+    parts = urlsplit(value)
+    if parts.scheme or parts.netloc:
+        return url_for("landing")
+    return value
+
+
+def valid_email(email):
+    """Accept ordinary email addresses with a complete DNS domain."""
+    if len(email) > 254 or email.count("@") != 1:
+        return False
+    local, domain = email.split("@")
+    if not re.fullmatch(r"[a-z0-9!#$%&'*+/=?^_`{|}~.-]{1,64}", local):
+        return False
+    if local.startswith(".") or local.endswith(".") or ".." in local:
+        return False
+    labels = domain.split(".")
+    return len(labels) >= 2 and all(
+        re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+        for label in labels
+    )
+
+
+def authenticate(user_id):
+    session.clear()
+    session["user_id"] = user_id
+    session.permanent = True
+    session["expense_csrf_token"] = secrets.token_hex(32)
+
 
 EXPENSE_CATEGORIES = (
     "Nail Supplies",
@@ -140,7 +211,7 @@ def upload_too_large(error):
 
 @app.route("/expenses/<int:id>/receipt")
 def view_receipt(id):
-    expense = get_expense(id)
+    expense = get_expense(id, user_id=g.user["id"])
     path = receipt_file(expense["receipt_path"]) if expense else None
     if path is None or not path.is_file():
         abort(404)
@@ -157,11 +228,18 @@ def view_receipt(id):
 
 @app.route("/")
 def landing():
+    if g.user is None:
+        return render_template("landing.html")
+    return dashboard()
+
+
+@app.route("/dashboard")
+def dashboard():
     reference_date = date.today()
     return render_template(
         "dashboard.html", reference_date=reference_date,
         month_names=tuple(calendar.month_name)[1:],
-        summary=get_spending_summary(reference_date, EXPENSE_CATEGORIES),
+        summary=get_spending_summary(reference_date, EXPENSE_CATEGORIES, user_id=g.user["id"]),
     )
 
 
@@ -175,14 +253,61 @@ def privacy():
     return render_template("privacy.html")
 
 
-@app.route("/register")
+@app.route("/register", methods=["GET", "POST"])
 def register():
-    return render_template("register.html")
+    values = {"name": "", "email": ""}
+    errors = []
+    status = 400
+    destination = safe_destination(request.values.get("next", ""))
+    if request.method == "POST":
+        values = {field: request.form.get(field, "").strip() for field in values}
+        email = values["email"].casefold()
+        password = request.form.get("password", "")
+        if not valid_expense_csrf():
+            errors.append("Your form session expired. Please submit the form again.")
+        if not 1 <= len(values["name"]) <= 200 or any(ord(c) < 32 for c in values["name"]):
+            errors.append("Enter your full name (1–200 characters).")
+        if not valid_email(email):
+            errors.append("Enter a valid email address.")
+        if not 8 <= len(password) <= 1024:
+            errors.append("Password must be between 8 and 1024 characters.")
+        if not errors:
+            try:
+                user_id = create_user(full_name=values["name"], email=email,
+                                      password_hash=generate_password_hash(password))
+            except sqlite3.IntegrityError:
+                errors.append("An account with this email already exists. Please sign in.")
+            except sqlite3.Error:
+                # Do not log exceptions with authentication data in local variables.
+                errors.append("Your account could not be saved. Please try again shortly.")
+                status = 503
+            else:
+                authenticate(user_id)
+                return redirect(destination, code=303)
+    return render_template("register.html", values=values, error=" ".join(errors),
+                           next=destination), status if errors else 200
 
 
-@app.route("/login")
+@app.route("/login", methods=["GET", "POST"])
 def login():
-    return render_template("login.html")
+    values = {"email": ""}
+    error = None
+    destination = safe_destination(request.values.get("next", ""))
+    if request.method == "POST":
+        values["email"] = request.form.get("email", "").strip()
+        password = request.form.get("password", "")
+        if not valid_expense_csrf():
+            error = "Your form session expired. Please submit the form again."
+        else:
+            user = get_user_by_email(values["email"][:254])
+            matches = check_password_hash(user["password_hash"] if user else DUMMY_PASSWORD_HASH,
+                                          password if len(password) <= 1024 else "")
+            if user and matches and len(values["email"]) <= 254 and len(password) <= 1024:
+                authenticate(user["id"])
+                return redirect(destination, code=303)
+            error = "Invalid email or password."
+    return render_template("login.html", values=values, error=error,
+                           next=destination), 400 if error else 200
 
 
 # ------------------------------------------------------------------ #
@@ -253,7 +378,7 @@ def expense_history(*, export=None):
                 errors[field] = "Select a valid date."
     if not errors and data["start_date"] and data["end_date"] and data["start_date"] > data["end_date"]:
         errors["end_date"] = "End Date must be on or after Start Date."
-    records = [] if errors else get_expenses(**data)
+    records = [] if errors else get_expenses(user_id=g.user["id"], **data)
     if export and not errors:
         if records:
             return expense_export(records, data, package=export == "records")
@@ -314,8 +439,8 @@ def expense_form(expense=None):
                         upload.save(destination)
                 data["receipt_path"] = new_receipt or (None if remove else old_receipt)
                 if expense is None:
-                    create_expense(**data)
-                elif not update_expense(expense["id"], **data):
+                    create_expense(user_id=g.user["id"], **data)
+                elif not update_expense(expense["id"], user_id=g.user["id"], **data):
                     abort(404)
                 saved = True
             except (sqlite3.Error, OSError):
@@ -341,7 +466,7 @@ def expense_form(expense=None):
 
 @app.route("/expenses/<int:id>/edit", methods=["GET", "POST"])
 def edit_expense(id):
-    expense = get_expense(id)
+    expense = get_expense(id, user_id=g.user["id"])
     if expense is None:
         abort(404)
     return expense_form(expense)
@@ -349,18 +474,18 @@ def edit_expense(id):
 
 @app.route("/expenses/<int:id>/delete", methods=["POST"])
 def delete_expense(id):
-    expense = get_expense(id)
+    expense = get_expense(id, user_id=g.user["id"])
     if expense is None:
         abort(404)
     if not valid_expense_csrf():
         abort(400, description="Your form session expired. Return to Expenses and try again.")
     try:
-        if not delete_expense_record(id):
+        if not delete_expense_record(id, user_id=g.user["id"]):
             abort(404)
     except sqlite3.Error:
         app.logger.exception("Could not delete expense")
         return render_template(
-            "expenses.html", expenses=get_expenses(),
+            "expenses.html", expenses=get_expenses(user_id=g.user["id"]),
             categories=EXPENSE_CATEGORIES,
             error="Your expense could not be deleted. Please try again shortly.",
         ), 503
@@ -370,12 +495,15 @@ def delete_expense(id):
 
 
 # ------------------------------------------------------------------ #
-# Placeholder routes — students will implement these                  #
+# Account routes                                                      #
 # ------------------------------------------------------------------ #
 
-@app.route("/logout")
+@app.route("/logout", methods=["POST"])
 def logout():
-    return "Logout — coming in Step 3"
+    if not valid_expense_csrf():
+        abort(400, description="Your form session expired. Please try again.")
+    session.clear()
+    return redirect(url_for("landing"), code=303)
 
 
 @app.route("/profile")

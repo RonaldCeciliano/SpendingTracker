@@ -19,11 +19,19 @@
                 <span class="brand-name">ExpenseHQ</span>
             </a>
             <div class="nav-links">
+                {% if g.user %}
                 <a href="{{ url_for('landing') }}" class="nav-expense">Dashboard</a>
                 <a href="{{ url_for('expenses') }}" class="nav-expense">Expenses</a>
                 <a href="{{ url_for('add_expense') }}" class="nav-expense">Add Expense</a>
+                <span>{{ g.user['full_name'] }}</span>
+                <form method="POST" action="{{ url_for('logout') }}" class="nav-logout">
+                    <input type="hidden" name="csrf_token" value="{{ session['expense_csrf_token'] }}">
+                    <button type="submit" class="nav-cta">Log out</button>
+                </form>
+                {% else %}
                 <a href="{{ url_for('login') }}">Sign in</a>
                 <a href="{{ url_for('register') }}" class="nav-cta">Get started</a>
+                {% endif %}
             </div>
         </div>
     </nav>

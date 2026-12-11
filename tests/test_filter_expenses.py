@@ -70,7 +70,9 @@ def test_invalid_dates_preserve_values_without_query(client, monkeypatch, field,
     html = response.get_data(as_text=True)
     assert "Select a valid date." in html
     assert f'aria-describedby="filter-{field}-error"' in html
-    assert FormParser(html).values == filters
+    values = FormParser(html).values
+    assert values.pop("csrf_token")
+    assert values == filters
     assert "No expenses match" not in html
     assert "No expenses yet" not in html
 
@@ -142,10 +144,10 @@ def test_literal_safe_and_unicode_search(client, app, search):
 
 def test_database_filters_and_iso_bounds(app, history):
     with app.app_context():
-        rows = get_expenses(search="POLISH", category="Tools & Equipment",
+        rows = get_expenses(user_id=1, search="POLISH", category="Tools & Equipment",
                             start_date="2026-09-15", end_date="2026-09-15")
         assert [row["id"] for row in rows] == [history[1]]
-        assert get_expenses(category="' OR 1=1 --") == []
+        assert get_expenses(user_id=1, category="' OR 1=1 --") == []
 
 
 def test_leap_day_and_year_boundary(client, app):

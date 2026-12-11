@@ -23,7 +23,7 @@ def controlled_today(monkeypatch):
 
 def summary(app, reference_date=REFERENCE_DATE):
     with app.app_context():
-        return get_spending_summary(reference_date, EXPENSE_CATEGORIES)
+        return get_spending_summary(reference_date, EXPENSE_CATEGORIES, user_id=1)
 
 
 def test_empty_dashboard(client, app):
