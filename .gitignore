@@ -9,3 +9,5 @@ __pycache__/
 
 # Runtime receipt uploads (created automatically).
 instance/receipts/
+instance/preview/
+instance/verification-outbox/
