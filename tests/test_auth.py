@@ -1,7 +1,10 @@
 """Authentication and authorization regressions using isolated databases/clients."""
 from datetime import date
+from email import policy
+from email.parser import BytesParser
 from io import BytesIO
 from pathlib import Path
+import re
 import sqlite3
 from urllib.parse import parse_qs, urlsplit
 
@@ -10,7 +13,7 @@ from werkzeug.security import check_password_hash
 
 from database.db import (create_expense, create_user, delete_expense, get_db,
                          get_expense, get_expenses, get_spending_summary, update_expense)
-from conftest import TEST_PASSWORD_HASH
+from conftest import TEST_PASSWORD_HASH, verified_user
 from test_add_expense import FormParser
 from test_export_expenses import pdf_text
 from test_export_records import package, report_text
@@ -29,18 +32,40 @@ def registration(client, **overrides):
     return client.post("/register", data=data)
 
 
+def outbox_codes(app):
+    return {
+        path: re.search(r"\b[0-9]{6}\b", message.get_content())[0]
+        for path in Path(app.config["VERIFICATION_OUTBOX"]).glob("*.eml")
+        for message in [BytesParser(policy=policy.default).parsebytes(path.read_bytes())]
+    }
+
+
+def submit_code(client, code):
+    return client.post("/verify-email", data=dict(code=code, csrf_token=token(client, "/verify-email")))
+
+
 def test_registration_hash_normalization_session_and_navigation(anonymous_client, app):
     old_token = token(anonymous_client)
     with anonymous_client.session_transaction() as session:
         session["stale"] = "clear me"
     response = registration(anonymous_client)
-    assert response.status_code == 303 and response.location == "/"
+    assert response.status_code == 303 and response.location == "/verify-email"
+    assert anonymous_client.get("/dashboard").status_code == 302
     with app.app_context():
         user = get_db().execute("SELECT * FROM users WHERE email = 'new@example.com'").fetchone()
         assert user["full_name"] == "New User" and user["created_at"]
         assert check_password_hash(user["password_hash"], "secure-password")
         assert user["password_hash"] != "secure-password"
         user_id = user["id"]
+        sent_code, = outbox_codes(app).values()
+        saved = get_db().execute("SELECT * FROM email_verifications WHERE user_id = ?", (user_id,)).fetchone()
+        assert saved["code_digest"] != sent_code
+        assert saved["expires_at"] - saved["sent_at"] == 300
+    with anonymous_client.session_transaction() as session:
+        assert "user_id" not in session and session["pending_user_id"] == user_id
+        assert sent_code not in str(dict(session))
+    response = submit_code(anonymous_client, sent_code)
+    assert response.status_code == 303 and response.location == "/"
     with anonymous_client.session_transaction() as session:
         assert session["user_id"] == user_id and session.permanent
         assert session["expense_csrf_token"] != old_token
@@ -52,6 +77,47 @@ def test_registration_hash_normalization_session_and_navigation(anonymous_client
     assert page.headers["Cache-Control"] == "private, no-store"
     assert "HttpOnly" in response.headers["Set-Cookie"]
     assert "SameSite=Lax" in response.headers["Set-Cookie"]
+
+
+def test_email_code_expires_after_five_minutes_and_resend_replaces_it(anonymous_client, app, monkeypatch):
+    now = 1000
+    monkeypatch.setattr("app.time", lambda: now)
+    codes = iter([123456, 234567])
+    monkeypatch.setattr("app.secrets.randbelow", lambda _: next(codes, 345678))
+    assert registration(anonymous_client).status_code == 303
+    assert len(outbox_codes(app)) == 1
+    now += 300
+    assert "expired" in submit_code(anonymous_client, "123456").text
+    response = anonymous_client.post("/verify-email", data={
+        "action": "resend", "csrf_token": token(anonymous_client, "/verify-email"),
+    })
+    assert response.status_code == 303 and len(outbox_codes(app)) == 2
+    assert "incorrect" in submit_code(anonymous_client, "123456").text
+    now += 299
+    assert submit_code(anonymous_client, "234567").location == "/"
+    assert anonymous_client.post("/verify-email", data={"code": "234567"}).location == "/login"
+
+
+def test_unverified_existing_account_requires_code_and_limits_attempts(anonymous_client, app, monkeypatch):
+    monkeypatch.setattr("app.secrets.randbelow", lambda _: 123456)
+    with app.app_context():
+        create_user(full_name="Existing User", email="existing@example.com", password_hash=TEST_PASSWORD_HASH)
+    response = anonymous_client.post("/login", data={
+        "email": "existing@example.com", "password": "test-password",
+        "csrf_token": token(anonymous_client), "next": "/expenses",
+    })
+    assert response.location == "/verify-email"
+    assert anonymous_client.get("/verify-email").headers["Cache-Control"] == "private, no-store"
+    assert "expired" in anonymous_client.post("/verify-email", data={"code": "123456"}).text
+    response = anonymous_client.post("/verify-email", data={
+        "action": "resend", "csrf_token": token(anonymous_client, "/verify-email"),
+    })
+    assert "Wait a minute" in response.text and len(outbox_codes(app)) == 1
+    for _ in range(4):
+        assert "incorrect" in submit_code(anonymous_client, "111111").text
+    assert "Too many attempts" in submit_code(anonymous_client, "111111").text
+    assert "Too many attempts" in submit_code(anonymous_client, "123456").text
+    assert anonymous_client.get("/expenses").status_code == 302
 
 
 @pytest.mark.parametrize("fields,message", [
@@ -155,6 +221,10 @@ def test_no_open_redirect(anonymous_client, route, destination):
     data = dict(name="User", email="test@example.com" if route == "/login" else "new@example.com",
                 password="test-password", next=destination, csrf_token=token(anonymous_client, route))
     response = anonymous_client.post(route, data=data)
+    if route == "/register":
+        assert response.location == "/verify-email"
+        code, = outbox_codes(anonymous_client.application).values()
+        response = submit_code(anonymous_client, code)
     assert response.status_code == 303 and response.location == "/"
 
 
@@ -162,7 +232,7 @@ def test_no_open_redirect(anonymous_client, route, destination):
 def owners(app, client):
     other = app.test_client()
     with app.app_context():
-        other_id = create_user(full_name="Other", email="other@example.com", password_hash=TEST_PASSWORD_HASH)
+        other_id = verified_user(full_name="Other", email="other@example.com", password_hash=TEST_PASSWORD_HASH)
         ids = []
         paths = []
         for user_id, vendor, amount in [(1, "OwnerSecret", 1234), (other_id, "OtherSecret", 99999)]:

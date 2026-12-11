@@ -5,6 +5,7 @@ YYYY-MM-DD. All expenses use the same currency with two decimal places;
 currency conversion and receipt file handling are outside this module.
 """
 
+import hmac
 import sqlite3
 from pathlib import Path
 
@@ -167,6 +168,16 @@ def init_db():
         )
     """)
     db.execute("CREATE INDEX IF NOT EXISTS expenses_user_date ON expenses(user_id, date DESC, id DESC)")
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS email_verifications (
+            user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            code_digest TEXT,
+            sent_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            verified_at INTEGER
+        )
+    """)
     db.commit()
 
 
@@ -198,11 +209,62 @@ def create_user(*, full_name, email, password_hash):
 def get_user(user_id):
     """Session lookup deliberately excludes the password hash."""
     return get_db().execute(
-        "SELECT id, full_name, email, created_at FROM users WHERE id = ?", (user_id,)
+        """SELECT users.id, full_name, email, created_at, verified_at
+           FROM users LEFT JOIN email_verifications ON users.id = email_verifications.user_id
+           WHERE users.id = ?""", (user_id,)
     ).fetchone()
 
 
 def get_user_by_email(email):
     return get_db().execute(
-        "SELECT * FROM users WHERE email = ?", (email.strip().casefold(),)
+        """SELECT users.*, verified_at
+           FROM users LEFT JOIN email_verifications ON users.id = email_verifications.user_id
+           WHERE email = ?""", (email.strip().casefold(),)
     ).fetchone()
+
+
+def issue_email_code(user_id, digest, now, *, lifetime, resend_wait):
+    db = get_db()
+    with db:
+        cursor = db.execute(
+            """INSERT INTO email_verifications (user_id, code_digest, sent_at, expires_at)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(user_id) DO UPDATE SET code_digest = excluded.code_digest,
+                   sent_at = excluded.sent_at, expires_at = excluded.expires_at, attempts = 0
+               WHERE verified_at IS NULL AND sent_at <= ?""",
+            (user_id, digest, now, now + lifetime, now - resend_wait),
+        )
+    return cursor.rowcount == 1
+
+
+def invalidate_email_code(user_id, digest):
+    db = get_db()
+    with db:
+        db.execute(
+            "UPDATE email_verifications SET code_digest = NULL WHERE user_id = ? AND code_digest = ?",
+            (user_id, digest),
+        )
+
+
+def verify_email_code(user_id, digest, now, *, max_attempts):
+    db = get_db()
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            """SELECT code_digest, expires_at, attempts FROM email_verifications
+               WHERE user_id = ? AND verified_at IS NULL""", (user_id,),
+        ).fetchone()
+        if not row or not row["code_digest"] or row["expires_at"] <= now:
+            return "expired"
+        if row["attempts"] >= max_attempts:
+            return "locked"
+        if not hmac.compare_digest(row["code_digest"], digest):
+            attempts = row["attempts"] + 1
+            db.execute("UPDATE email_verifications SET attempts = ? WHERE user_id = ?",
+                       (attempts, user_id))
+            return "locked" if attempts == max_attempts else "incorrect"
+        db.execute(
+            "UPDATE email_verifications SET verified_at = ?, code_digest = NULL WHERE user_id = ?",
+            (now, user_id),
+        )
+    return "verified"

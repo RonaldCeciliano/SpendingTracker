@@ -9,11 +9,25 @@ python3 -m venv venv
 venv/bin/python -m pip install -r requirements-test.txt
 export SECRET_KEY="$(venv/bin/python -c 'import secrets; print(secrets.token_hex(32))')"
 venv/bin/python -m flask --app app init-db
+export VERIFICATION_OUTBOX="$PWD/instance/verification-outbox"
 venv/bin/python app.py
 ```
 
 Open http://127.0.0.1:5001 and register an account. The public home page shows
 sample marketing data; after signing in, `/` and `/dashboard` show your expenses.
+
+### Email confirmation
+
+Signup and the first sign-in for existing users require a six-digit confirmation
+code. Run `init-db` once after upgrading to create the verification table while
+preserving existing accounts and expenses. Codes expire after five minutes and
+allow five guesses. After one minute, the user can request a new code.
+
+For local development, open the newest `.eml` file in
+`instance/verification-outbox/` to get the code. For delivery to a real inbox,
+unset `VERIFICATION_OUTBOX` and set `SMTP_HOST`, `SMTP_PORT` (defaults to 587),
+`SMTP_USERNAME`, `SMTP_PASSWORD`, and `VERIFICATION_EMAIL_FROM`. The SMTP server
+must support STARTTLS. Keep SMTP credentials outside version control.
 
 `SECRET_KEY` is required (at least 32 characters). Generate a random value as
 above; keep the same value across restarts if sessions should survive. Store it
@@ -72,7 +86,7 @@ are satisfied with browser testing. No migration or reset runs automatically.
   CSRF and clears the cookie. As with standard Flask cookie sessions, logout
   cannot revoke a previously stolen cookie on the server; key rotation invalidates
   all sessions.
-- Every nonpublic endpoint requires a valid user loaded from SQLite. New endpoints
+- Every nonpublic endpoint requires an email-verified user loaded from SQLite. New endpoints
   are protected by default. Login destinations accept only local absolute paths.
 - Every expense helper requires an explicit `user_id`. All selects, updates, and
   deletes include ownership in SQL; receipt operations first fetch the owned
@@ -83,7 +97,7 @@ are satisfied with browser testing. No migration or reset runs automatically.
 - Authenticated responses and authentication pages use `private, no-store`.
 
 This is a development app. Before public deployment, add login/registration rate
-limiting, email verification and password recovery, and configure HTTPS and a
+limiting and password recovery, and configure HTTPS and a
 production server. The existing `/profile` placeholder remains protected.
 
 ## Verification

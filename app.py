@@ -1,8 +1,11 @@
 import calendar
+import hashlib
+import hmac
 import os
 import re
 import secrets
 import sqlite3
+from time import time
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -15,8 +18,10 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from database.db import (
     create_user, get_user, get_user_by_email,
     create_expense, delete_expense as delete_expense_record, get_expense,
-    get_expenses, get_spending_summary, init_app, update_expense,
+    get_expenses, get_spending_summary, init_app, invalidate_email_code, issue_email_code,
+    update_expense, verify_email_code,
 )
+from verification_email import send_verification_email
 
 from expense_report import build_expense_report
 from expense_records import build_records_package
@@ -31,12 +36,22 @@ app.config.update(
     RECEIPT_UPLOAD_DIR=os.path.join(app.instance_path, "receipts"),
     MAX_RECEIPT_SIZE=5 * 1024 * 1024,
     MAX_CONTENT_LENGTH=6 * 1024 * 1024,
+    SMTP_HOST=os.environ.get("SMTP_HOST"),
+    SMTP_PORT=os.environ.get("SMTP_PORT", "587"),
+    SMTP_USERNAME=os.environ.get("SMTP_USERNAME"),
+    SMTP_PASSWORD=os.environ.get("SMTP_PASSWORD"),
+    VERIFICATION_EMAIL_FROM=os.environ.get("VERIFICATION_EMAIL_FROM", "no-reply@example.test"),
+    VERIFICATION_OUTBOX=os.environ.get("VERIFICATION_OUTBOX"),
 )
 init_app(app)
 
 # Do comparable password-hashing work even when the account does not exist.
 DUMMY_PASSWORD_HASH = generate_password_hash(secrets.token_hex(32))
-PUBLIC_ENDPOINTS = {"landing", "login", "register", "terms", "privacy", "static"}
+PUBLIC_ENDPOINTS = {"landing", "login", "register", "verify_email", "terms", "privacy", "static"}
+EMAIL_CODE_LIFETIME = 5 * 60
+EMAIL_CODE_RESEND_WAIT = 60
+EMAIL_CODE_MAX_ATTEMPTS = 5
+PENDING_SIGN_IN_LIFETIME = 15 * 60
 
 
 @app.before_request
@@ -47,7 +62,8 @@ def load_authenticated_user():
     user_id = session.get("user_id")
     if type(user_id) is int and 0 < user_id <= 9223372036854775807:
         g.user = get_user(user_id)
-    if user_id is not None and g.user is None:
+    if user_id is not None and (g.user is None or g.user["verified_at"] is None):
+        g.user = None
         session.clear()
     if request.endpoint is not None and request.endpoint not in PUBLIC_ENDPOINTS and g.user is None:
         destination = request.full_path.rstrip("?") if request.method == "GET" else url_for("landing")
@@ -57,7 +73,7 @@ def load_authenticated_user():
 
 @app.after_request
 def prevent_private_caching(response):
-    if g.get("user") is not None or request.endpoint in {"login", "register", "logout"}:
+    if g.get("user") is not None or request.endpoint in {"login", "register", "verify_email", "logout"}:
         response.headers["Cache-Control"] = "private, no-store"
     return response
 
@@ -95,6 +111,36 @@ def authenticate(user_id):
     session["user_id"] = user_id
     session.permanent = True
     session["expense_csrf_token"] = secrets.token_hex(32)
+
+
+def email_code_digest(user_id, code):
+    return hmac.new(app.config["SECRET_KEY"].encode(), f"email-verification:{user_id}:{code}".encode(),
+                    hashlib.sha256).hexdigest()
+
+
+def request_email_code(user):
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    digest = email_code_digest(user["id"], code)
+    if not issue_email_code(user["id"], digest, int(time()), lifetime=EMAIL_CODE_LIFETIME,
+                            resend_wait=EMAIL_CODE_RESEND_WAIT):
+        return "Wait a minute before requesting another code."
+    try:
+        send_verification_email(user["email"], code)
+    except (OSError, ValueError) as error:
+        invalidate_email_code(user["id"], digest)
+        app.logger.warning("Could not deliver an email confirmation code (%s).", type(error).__name__)
+        return "We couldn't send the code. Wait a minute and try again."
+    return None
+
+
+def start_email_verification(user, destination):
+    session.clear()
+    session.update(pending_user_id=user["id"], pending_until=int(time()) + PENDING_SIGN_IN_LIFETIME,
+                   pending_next=destination, expense_csrf_token=secrets.token_hex(32))
+    error = request_email_code(user)
+    if error:
+        flash(error, "error")
+    return redirect(url_for("verify_email"), code=303)
 
 
 EXPENSE_CATEGORIES = (
@@ -282,8 +328,7 @@ def register():
                 errors.append("Your account could not be saved. Please try again shortly.")
                 status = 503
             else:
-                authenticate(user_id)
-                return redirect(destination, code=303)
+                return start_email_verification(get_user(user_id), destination)
     return render_template("register.html", values=values, error=" ".join(errors),
                            next=destination), status if errors else 200
 
@@ -303,11 +348,53 @@ def login():
             matches = check_password_hash(user["password_hash"] if user else DUMMY_PASSWORD_HASH,
                                           password if len(password) <= 1024 else "")
             if user and matches and len(values["email"]) <= 254 and len(password) <= 1024:
+                if user["verified_at"] is None:
+                    return start_email_verification(user, destination)
                 authenticate(user["id"])
                 return redirect(destination, code=303)
             error = "Invalid email or password."
     return render_template("login.html", values=values, error=error,
                            next=destination), 400 if error else 200
+
+
+@app.route("/verify-email", methods=["GET", "POST"])
+def verify_email():
+    pending_id = session.get("pending_user_id")
+    if not pending_id or session.get("pending_until", 0) <= int(time()):
+        if pending_id:
+            session.clear()
+        return redirect(url_for("login"))
+    user = get_user(pending_id)
+    if user is None or user["verified_at"] is not None:
+        session.clear()
+        return redirect(url_for("login"))
+
+    error = None
+    if request.method == "POST":
+        if not valid_expense_csrf():
+            error = "Your form session expired. Please submit the form again."
+        elif request.form.get("action") == "resend":
+            error = request_email_code(user)
+            if not error:
+                flash("A new confirmation code was sent.", "success")
+                return redirect(url_for("verify_email"), code=303)
+        else:
+            code = request.form.get("code", "").strip()
+            if not re.fullmatch(r"[0-9]{6}", code):
+                error = "Enter the six-digit code from your email."
+            else:
+                result = verify_email_code(user["id"], email_code_digest(user["id"], code),
+                                           int(time()), max_attempts=EMAIL_CODE_MAX_ATTEMPTS)
+                if result == "verified":
+                    destination = safe_destination(session["pending_next"])
+                    authenticate(user["id"])
+                    return redirect(destination, code=303)
+                error = {
+                    "expired": "This code has expired or is unavailable. Request a new code.",
+                    "locked": "Too many attempts. Request a new code.",
+                    "incorrect": "That code is incorrect.",
+                }[result]
+    return render_template("verify_email.html", email=user["email"], error=error), 400 if error else 200
 
 
 # ------------------------------------------------------------------ #
