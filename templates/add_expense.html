@@ -85,6 +85,14 @@
                     <label for="receipt">Receipt (optional)</label>
                     <input class="form-input" type="file" id="receipt" name="receipt"
                         accept=".jpg,.jpeg,.png,.pdf" {{ error_attributes('receipt') }}>
+                    <div class="receipt-camera">
+                        <div class="receipt-camera-control">
+                            <input type="file" id="receipt-photo" name="receipt_photo"
+                                accept="image/jpeg,image/png" capture="environment" {{ error_attributes('receipt') }}>
+                            <label class="btn-ghost receipt-camera-button" for="receipt-photo">Take receipt photo</label>
+                        </div>
+                        <span class="receipt-photo-status" id="receipt-photo-status" role="status"></span>
+                    </div>
                     <p class="expense-form-help">JPG, JPEG, PNG, or PDF. Maximum 5 MiB. After a failed submission, select the file again.</p>
                     {{ field_error('receipt') }}
                     {% if expense and expense.receipt_path %}

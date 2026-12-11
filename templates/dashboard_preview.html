@@ -1,0 +1,10 @@
+<section class="dashboard-preview{% if compact %} dashboard-preview-compact{% endif %}"
+         id="dashboard-preview" aria-labelledby="dashboard-preview-title" tabindex="-1">
+    <header class="dashboard-preview-header">
+        <h2 class="auth-title" id="dashboard-preview-title">Dashboard</h2>
+        <p class="dashboard-preview-label">Sample data</p>
+    </header>
+    {% with is_preview = true %}
+        {% include "dashboard_content.html" %}
+    {% endwith %}
+</section>

@@ -13,8 +13,10 @@ export VERIFICATION_OUTBOX="$PWD/instance/verification-outbox"
 venv/bin/python app.py
 ```
 
-Open http://127.0.0.1:5001 and register an account. The public home page shows
-sample marketing data; after signing in, `/` and `/dashboard` show your expenses.
+Open http://127.0.0.1:5001 and register an account. The landing, sign-in, and
+signup pages preview the dashboard with sample data. After signing in, `/` and
+`/dashboard` show your expenses. On supported phones, **Take receipt photo** on
+the Add and Edit Expense forms requests the rear camera.
 
 ### Email confirmation
 
@@ -35,6 +37,23 @@ outside version control and export it in each terminal that runs the server.
 The app does not automatically load `.env`. Changing the key invalidates cookies.
 The development server uses HTTP, so secure-only cookies are off by default.
 For HTTPS deployments set `SESSION_COOKIE_SECURE=1` and disable debug mode.
+
+### Set up a sending domain in Resend
+
+Email delivery was tested with `onboarding@resend.dev`, which can send only to
+the email address associated with the Resend account. To send signup codes to
+other recipients:
+
+1. Register a domain and add it under **Domains** in Resend. Add the DNS records
+   Resend provides at your DNS host, then wait for Resend to verify the domain.
+2. Set `SMTP_HOST=smtp.resend.com`, `SMTP_PORT=587`, and `SMTP_USERNAME=resend`.
+   Set `SMTP_PASSWORD` to the Resend API key and `VERIFICATION_EMAIL_FROM` to an
+   address on the verified domain, such as `no-reply@example.com`.
+3. Unset `VERIFICATION_OUTBOX`, restart ExpenseHQ, and verify delivery by
+   registering a fresh test account.
+
+[Resend domain setup](https://resend.com/docs/dashboard/domains/introduction) ·
+[Resend SMTP settings](https://resend.com/docs/send-with-smtp)
 
 ### One-time reset for the old development schema
 

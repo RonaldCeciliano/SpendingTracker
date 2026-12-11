@@ -272,10 +272,49 @@ def view_receipt(id):
 # Routes                                                              #
 # ------------------------------------------------------------------ #
 
+def dashboard_preview_data():
+    """Build a consistent example without reading any account or expense records."""
+    reference_date = date(2026, 9, 15)
+    sample_expenses = (
+        (9, 14, "Studio Supply Co.", "Nail Supplies", 8640),
+        (9, 11, "Studio Equipment", "Tools & Equipment", 12900),
+        (9, 8, "Clean Studio Supplies", "Sanitation & PPE", 3825),
+        (9, 1, "Studio Lease", "Salon Expenses", 45000),
+        (8, 25, "Studio Supply Co.", "Nail Supplies", 11450),
+        (8, 1, "Studio Lease", "Salon Expenses", 45000),
+        (7, 19, "Parcel & Paper", "Office & Shipping Supplies", 6475),
+        (7, 1, "Studio Lease", "Salon Expenses", 45000),
+        (6, 21, "Business Registration", "Business Fees", 7500),
+        (6, 1, "Studio Lease", "Salon Expenses", 45000),
+    )
+    category_totals = dict.fromkeys(EXPENSE_CATEGORIES, 0)
+    month_totals = [0] * 12
+    for month, _, _, category, amount in sample_expenses:
+        category_totals[category] += amount
+        month_totals[month - 1] += amount
+    recent_expenses = [
+        {"date": reference_date.replace(month=month, day=day).isoformat(),
+         "vendor": vendor, "amount": amount, "category": category}
+        for month, day, vendor, category, amount in sample_expenses[:5]
+    ]
+    return {
+        "reference_date": reference_date,
+        "month_names": tuple(calendar.month_name)[1:],
+        "summary": {
+            "month_total": month_totals[reference_date.month - 1],
+            "year_total": sum(month_totals),
+            "expense_count": len(sample_expenses),
+            "category_totals": category_totals,
+            "month_totals": month_totals,
+            "recent_expenses": recent_expenses,
+        },
+    }
+
+
 @app.route("/")
 def landing():
     if g.user is None:
-        return render_template("landing.html")
+        return render_template("landing.html", **dashboard_preview_data())
     return dashboard()
 
 
@@ -330,7 +369,7 @@ def register():
             else:
                 return start_email_verification(get_user(user_id), destination)
     return render_template("register.html", values=values, error=" ".join(errors),
-                           next=destination), status if errors else 200
+                           next=destination, **dashboard_preview_data()), status if errors else 200
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -354,7 +393,7 @@ def login():
                 return redirect(destination, code=303)
             error = "Invalid email or password."
     return render_template("login.html", values=values, error=error,
-                           next=destination), 400 if error else 200
+                           next=destination, **dashboard_preview_data()), 400 if error else 200
 
 
 @app.route("/verify-email", methods=["GET", "POST"])
@@ -504,12 +543,16 @@ def expense_form(expense=None):
         errors, data = validate_expense(values)
         if not valid_expense_csrf():
             errors["form"] = "Your form session expired. Please submit the form again."
-        upload = request.files.get("receipt")
+        uploads = [file for field in ("receipt", "receipt_photo")
+                   for file in request.files.getlist(field) if file.filename]
+        upload = uploads[0] if uploads else None
         receipt_error, extension = validate_receipt(upload)
         remove = request.form.get("remove_receipt") == "1"
-        if receipt_error:
+        if len(uploads) > 1:
+            errors["receipt"] = "Choose one receipt file or take one photo."
+        elif receipt_error:
             errors["receipt"] = receipt_error
-        if remove and extension:
+        elif remove and extension:
             errors["receipt"] = "Choose either a replacement receipt or Remove receipt, then save again."
         if errors:
             status = 400

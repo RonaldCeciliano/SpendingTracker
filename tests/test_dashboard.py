@@ -43,6 +43,28 @@ def test_empty_dashboard(client, app):
         assert escape(category) in response.text
 
 
+@pytest.mark.parametrize("path", ["/", "/login", "/register"])
+def test_public_dashboard_preview_uses_sample_data(anonymous_client, app, path):
+    save_expense(app, vendor="Private vendor")
+    response = anonymous_client.get(path)
+    assert response.status_code == 200
+    html = response.text
+    for text in ("Sample data", "Total spent this month", "Total spent this calendar year",
+                 "Total number of expenses", "Recent expenses", "Studio Supply Co.",
+                 'id="month-total">$703.65', 'id="expense-count">10'):
+        assert text in html
+    assert "Private vendor" not in html
+    assert 'href="/expenses/add"' not in html
+    assert 'href="/expenses"' not in html
+    assert "Budget left" not in html
+    if path == "/":
+        assert 'href="#dashboard-preview"' in html
+        assert "Spending by category" in html and "Monthly spending" in html
+    else:
+        assert html.index("<form") < html.index('id="dashboard-preview"')
+        assert html.count('class="dashboard-recent-row"') == 2
+
+
 def test_calendar_totals_and_all_time_count(client, app):
     for day, amount in [("2025-12-31", 9000), ("2026-01-01", 10),
                         ("2026-08-31", 20), ("2026-09-01", 1250),

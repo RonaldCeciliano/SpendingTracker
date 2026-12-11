@@ -39,6 +39,29 @@ def test_upload_and_view(client, app, expense_form, extension):
     assert response.headers["X-Content-Type-Options"] == "nosniff"
 
 
+@pytest.mark.parametrize("edit", [False, True])
+def test_take_receipt_photo(client, app, expense_form, edit):
+    url = "/expenses/add"
+    if edit:
+        assert post(client, expense_form).status_code == 303
+        url = f'/expenses/{expense_rows(app)[0]["id"]}/edit'
+    form = client.get(url).text
+    assert 'capture="environment"' in form and "Take receipt photo" in form
+    assert post(client, expense_form, url, filename=None,
+                receipt_photo=(io.BytesIO(CONTENTS["jpg"]), "camera.jpg")).status_code == 303
+    row, = expense_rows(app)
+    stored, = files(app)
+    assert stored.name == row["receipt_path"] and stored.read_bytes() == CONTENTS["jpg"]
+
+
+def test_reject_file_and_photo_together(client, app, expense_form):
+    response = post(client, expense_form, receipt_photo=(io.BytesIO(CONTENTS["jpg"]), "camera.jpg"))
+    assert response.status_code == 400
+    assert "Choose one receipt file or take one photo." in response.text
+    assert not files(app)
+    assert not expense_rows(app)
+
+
 @pytest.mark.parametrize("filename,content", [("receipt.exe", b"bad"), ("receipt.png", b"<script>"),
     ("receipt.pdf", b""), ("receipt.png", CONTENTS["png"] + b"x" * (5 * 1024 * 1024))])
 def test_invalid_upload(client, app, expense_form, filename, content):

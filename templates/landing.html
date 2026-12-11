@@ -10,89 +10,35 @@
 
 <section class="hero expensehq-hero">
     <div class="hero-inner">
-        <div class="hero-badge">Free to use · No credit card needed</div>
         <h1 class="hero-title">
             Track every dollar.<br>
             <span>Know where it goes.</span>
         </h1>
         <p class="hero-subtitle">
-            ExpenseHQ helps you log expenses, spot patterns, and stay<br class="hero-desktop-break">
-            on budget — without the spreadsheet headache.
+            Log business expenses, attach receipts, and view your spending by category and month.
         </p>
         <div class="hero-actions">
             <a href="{{ url_for('register') }}" class="btn-primary">Create free account</a>
-            <button type="button" class="btn-primary" id="open-demo" aria-haspopup="dialog" aria-controls="demo-modal">See how it works</button>
+            <a href="#dashboard-preview" class="btn-ghost">Preview dashboard</a>
         </div>
     </div>
-    <div class="hero-dashboard" id="hero-preview" role="img" aria-label="Example expense dashboard: this month {{ 1824000 | expense_amount }}, up 12% versus last month; budget left {{ 676000 | expense_amount }}, 43% remaining; 34 transactions this month. Sample spending bars for Food, Travel, and Bills.">
-        <div class="hero-window-dots" aria-hidden="true">
-            <span></span>
-            <span></span>
-            <span></span>
-        </div>
-        <div class="hero-stats" aria-hidden="true">
-            <div class="hero-stat">
-                <p class="hero-stat-label">This month</p>
-                <p class="hero-stat-value">{{ 1824000 | expense_amount }}</p>
-                <p class="hero-stat-note hero-stat-increase">+12% vs last</p>
-            </div>
-            <div class="hero-stat">
-                <p class="hero-stat-label">Budget left</p>
-                <p class="hero-stat-value">{{ 676000 | expense_amount }}</p>
-                <p class="hero-stat-note hero-stat-remaining">43% remaining</p>
-            </div>
-            <div class="hero-stat">
-                <p class="hero-stat-label">Transactions</p>
-                <p class="hero-stat-value">34</p>
-                <p class="hero-stat-note">this month</p>
-            </div>
-        </div>
-        <div class="hero-spending" aria-hidden="true">
-            <div class="hero-spending-row">
-                <span>Food</span>
-                <div class="hero-spending-track"><div class="hero-spending-fill hero-spending-food"></div></div>
-            </div>
-            <div class="hero-spending-row">
-                <span>Travel</span>
-                <div class="hero-spending-track"><div class="hero-spending-fill hero-spending-travel"></div></div>
-            </div>
-            <div class="hero-spending-row">
-                <span>Bills</span>
-                <div class="hero-spending-track"><div class="hero-spending-fill hero-spending-bills"></div></div>
-            </div>
-        </div>
-    </div>
+    {% include "dashboard_preview.html" %}
 </section>
-
-<dialog class="demo-modal" id="demo-modal" aria-labelledby="demo-title">
-    <div class="demo-modal-header">
-        <h2 id="demo-title">See how ExpenseHQ works</h2>
-        <button type="button" class="demo-modal-close" aria-label="Close video" autofocus>&times;</button>
-    </div>
-    <div class="demo-modal-video"></div>
-    <template id="demo-video-template">
-        <!-- Replace this placeholder with your YouTube /embed/VIDEO_ID URL. -->
-        <iframe src="https://www.youtube.com/embed/aqz-KE-bpKQ"
-            title="ExpenseHQ demo video (placeholder)"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-            referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
-    </template>
-</dialog>
 
 <section class="features">
     <div class="features-inner">
         <div class="feature-card">
-            <div class="feature-icon">$</div>
+            <div class="feature-icon" aria-hidden="true">$</div>
             <h3 class="feature-title">Log expenses instantly</h3>
             <p class="feature-body">Add any expense in seconds. Category, amount, date, description — all in one simple form.</p>
         </div>
         <div class="feature-card">
-            <div class="feature-icon">◎</div>
+            <div class="feature-icon" aria-hidden="true">◎</div>
             <h3 class="feature-title">Understand your patterns</h3>
             <p class="feature-body">See exactly where your money goes with category breakdowns and monthly summaries.</p>
         </div>
         <div class="feature-card">
-            <div class="feature-icon">◷</div>
+            <div class="feature-icon" aria-hidden="true">◷</div>
             <h3 class="feature-title">Filter by time period</h3>
             <p class="feature-body">View your spending for any date range — last week, last month, or a custom period.</p>
         </div>
@@ -102,7 +48,6 @@
 <section class="cta-section">
     <div class="cta-inner">
         <h2 class="cta-title">Ready to take control?</h2>
-        <p class="cta-body">Join thousands of people who track their expenses with ExpenseHQ.</p>
         <a href="{{ url_for('register') }}" class="btn-primary">Create free account</a>
     </div>
 </section>

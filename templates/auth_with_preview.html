@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="auth-section auth-with-preview">
+    <div class="auth-container">
+        {% block auth_form %}{% endblock %}
+    </div>
+    {% with compact = true %}
+        {% include "dashboard_preview.html" %}
+    {% endwith %}
+</section>
+{% endblock %}
